@@ -4,9 +4,11 @@
 # 4 vCPU / 16 GiB and kills every job at 6 h, so the bootstrap is cut at its own stage
 # boundaries: one job per stage, build tree handed on through the state-p<N> artifacts.
 # Each stage runs under a 5 h watchdog and is resumable: if it is cut short it still
-# uploads partial state, fails, and "Re-run failed jobs" continues from there.
+# uploads partial state, fails, and "Re-run failed jobs" (or a new dispatch with
+# state_run_id + start_stage) continues from there.
 #
 # Manual controls (workflow_dispatch):
+#   start_stage   - first stage to run in this dispatch (0..5); earlier stages are skipped
 #   verify_repro  - also run stage 5 (byte-for-byte reproducibility check)
 #   state_run_id  - restore state from another run id; 'fresh' to ignore stored state
 name: Rattle cloud build
@@ -14,6 +16,11 @@ name: Rattle cloud build
 on:
   workflow_dispatch:
     inputs:
+      start_stage:
+        description: "First stage to run (earlier stages are skipped)"
+        type: choice
+        options: ["0", "1", "2", "3", "4", "5"]
+        default: "0"
       verify_repro:
         description: "Also run stage 5 (rebuild at O3, compare with stage 4 byte for byte)"
         type: boolean
@@ -37,6 +44,7 @@ env:
 jobs:
   stage0:
     name: "Stage 0 - AnTT via Cargo"
+    if: ${{ inputs.start_stage == '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -76,6 +84,7 @@ jobs:
   stage1:
     name: "Stage 1 - first compiler via AnTT"
     needs: stage0
+    if: ${{ always() && needs.stage0.result != 'failure' && needs.stage0.result != 'cancelled' && (inputs.start_stage == '0' || inputs.start_stage == '1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -123,6 +132,7 @@ jobs:
   stage2:
     name: "Stage 2 - full compiler + image"
     needs: stage1
+    if: ${{ always() && needs.stage1.result != 'failure' && needs.stage1.result != 'cancelled' && (inputs.start_stage == '0' || inputs.start_stage == '1' || inputs.start_stage == '2') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -168,6 +178,7 @@ jobs:
   stage3:
     name: "Stage 3 - dev build"
     needs: stage2
+    if: ${{ always() && needs.stage2.result != 'failure' && needs.stage2.result != 'cancelled' && (inputs.start_stage == '0' || inputs.start_stage == '1' || inputs.start_stage == '2' || inputs.start_stage == '3') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -213,6 +224,7 @@ jobs:
   stage4:
     name: "Stage 4 - O3 build"
     needs: stage3
+    if: ${{ always() && needs.stage3.result != 'failure' && needs.stage3.result != 'cancelled' && (inputs.start_stage == '0' || inputs.start_stage == '1' || inputs.start_stage == '2' || inputs.start_stage == '3' || inputs.start_stage == '4') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -270,7 +282,7 @@ jobs:
   stage5:
     name: "Stage 5 - O3 reproducibility check"
     needs: stage4
-    if: ${{ inputs.verify_repro }}
+    if: ${{ always() && inputs.verify_repro && needs.stage4.result == 'success' && (inputs.start_stage == '0' || inputs.start_stage == '1' || inputs.start_stage == '2' || inputs.start_stage == '3' || inputs.start_stage == '4' || inputs.start_stage == '5') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
