@@ -1,0 +1,81 @@
+name: prepare
+description: Free disk, add swap, install the Rust toolchain pinned by antt/rust-toolchain.toml
+
+runs:
+  using: composite
+  steps:
+    - name: Runner info
+      shell: bash
+      run: |
+        {
+          echo '### Runner'
+          echo '```'
+          nproc
+          free -h
+          df -h / 2>/dev/null || true
+          [ -d /mnt ] && df -h /mnt || true
+          bash --version | head -1
+          gcc --version | head -1
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Free disk space
+      shell: bash
+      run: |
+        set -x
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost \
+          /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules 2>/dev/null || true
+        sudo apt-get clean || true
+        df -h / 2>/dev/null || true
+        [ -d /mnt ] && df -h /mnt || true
+
+    - name: Add 24 GiB swap
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$(free -g | awk '/^Mem:/{print $2}')" -lt 30 ]; then
+          dir=/
+          if [ -d /mnt ] && [ "$(df --output=avail -BG /mnt | tail -1 | tr -dc '0-9')" -gt 30 ]; then
+            dir=/mnt
+          fi
+          sw="${dir%/}/swapfile"
+          sudo rm -f "$sw"
+          if ! sudo fallocate -l 24G "$sw" 2>/dev/null; then
+            sudo dd if=/dev/zero of="$sw" bs=1M count=24576 status=none
+          fi
+          sudo chmod 600 "$sw"
+          sudo mkswap "$sw" > /dev/null
+          sudo swapon "$sw"
+        fi
+        free -h
+
+    - name: Cache Rust toolchain and registry
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.rustup
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: rustup-${{ runner.os }}-${{ hashFiles('antt/rust-toolchain.toml') }}
+
+    - name: Install Rust nightly-2026-08-15 and the musl target
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "RUSTUP_HOME=$HOME/.rustup" >> "$GITHUB_ENV"
+        echo "CARGO_HOME=$HOME/.cargo" >> "$GITHUB_ENV"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        export RUSTUP_HOME="$HOME/.rustup" CARGO_HOME="$HOME/.cargo"
+        export PATH="$CARGO_HOME/bin:$PATH"
+        if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+        fi
+        rustup toolchain install nightly-2026-08-15 --profile minimal \
+          --component clippy,rustfmt --no-self-update
+        rustup target add --toolchain nightly-2026-08-15 x86_64-unknown-linux-musl
+        if ! command -v zstd >/dev/null 2>&1; then
+          sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+        fi
+        rustup toolchain list
+        cargo --version
