@@ -12,18 +12,25 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 restore() {
-  local stage=$1 run=${STATE_RUN_ID:-${GITHUB_RUN_ID:-}} name
-  if [ "$run" = fresh ]; then echo "fresh start: no state restored"; return 0; fi
-  if [ -z "$run" ]; then echo "no run id to restore from" >&2; return 1; fi
-  for name in "state-p${stage}" "state-p$((stage - 1))"; do
-    if gh run download "$run" -R "${GITHUB_REPOSITORY:?}" -n "$name" -p . 2>/dev/null; then
-      echo "restored artifact $name from run $run"
-      tar -I zstd -xf state.tar.zst -C "$root/rattle"
-      rm -f state.tar.zst
-      return 0
-    fi
+  local stage=$1 name run file runs=()
+  if [ "${STATE_RUN_ID:-}" = fresh ]; then echo "fresh start: no state restored"; return 0; fi
+  # this run first (an earlier attempt's partial state, or the previous stage just uploaded),
+  # then the run named by state_run_id (continue a build in a fresh run).
+  [ -n "${GITHUB_RUN_ID:-}" ] && runs+=("$GITHUB_RUN_ID")
+  [ -n "${STATE_RUN_ID:-}" ] && [ "$STATE_RUN_ID" != "$GITHUB_RUN_ID" ] && runs+=("$STATE_RUN_ID")
+  for run in "${runs[@]}"; do
+    for name in "state-p${stage}" "state-p$((stage - 1))"; do
+      if gh run download "$run" -R "${GITHUB_REPOSITORY:?}" -n "$name" >/dev/null 2>&1; then
+        file=$(find "$root" -maxdepth 2 -name state.tar.zst -print -quit || true)
+        if [ -z "$file" ]; then echo "downloaded $name but state.tar.zst is missing" >&2; continue; fi
+        echo "restored artifact $name from run $run"
+        tar -I zstd -xf "$file" -C "$root/rattle"
+        rm -f "$file"
+        return 0
+      fi
+    done
   done
-  echo "::error::no state artifact found for run $run (state-p${stage} / state-p$((stage - 1)))" >&2
+  echo "::error::no state artifact found (state-p${stage} / state-p$((stage - 1)))" >&2
   return 1
 }
 
